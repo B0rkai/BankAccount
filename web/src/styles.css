@@ -487,6 +487,8 @@ a.quiet-link:hover { color: var(--accent-strong); text-decoration: underline; }
 .answer-main { flex: 1; min-width: 0; border: 0; background: transparent; }
 .answer-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .answer-name { font-weight: 600; font-size: 16px; overflow-wrap: anywhere; }
+.pending-answer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; border-color: var(--accent); }
+.pending-actions { display: flex; gap: 8px; margin-left: auto; }
 .answer-hint { font-size: 12px; color: var(--muted); }
 .answer.primary .answer-hint { color: inherit; opacity: 0.85; }
 .remember { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }

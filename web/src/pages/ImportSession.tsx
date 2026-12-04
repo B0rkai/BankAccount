@@ -351,7 +351,8 @@ function Context({ details }: { details: ImportDetails }) {
 }
 
 // One question: which type, client or category this row is. One tap on a suggestion answers it;
-// any other one - or a new one - is found in the sheet. "Remember for next time" (a keyword, filled
+// any other one - or a new one - is found in the sheet, then applied with its own button (a
+// search result is easy to mis-tap, and its keyword would sort other rows too). "Remember for next time" (a keyword, filled
 // in from the bank's text) makes the next ones sort themselves, in this file too.
 function QuestionForm({
   details,
@@ -380,6 +381,8 @@ function QuestionForm({
   const [more, setMore] = useState(false)
   const [description, setDescription] = useState(row.description)
   const [sheet, setSheet] = useState<{ search: string }>()
+  // Picked in the sheet, not sent yet.
+  const [pending, setPending] = useState<{ answer: Omit<ImportAnswer, 'row' | 'topic'>; label: string; name: string; hint: string }>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const narrow = useNarrow()
@@ -407,9 +410,11 @@ function QuestionForm({
     }
   }
   const picked = (p: Picked) => {
-    if (p.kind === 'select') send({ kind: 'select', id: p.id }, q.topic === 'category' ? shortCategory(p.name) : p.name)
-    else if (p.kind === 'create') send({ kind: 'create', name: p.name }, `New ${noun} ${q.topic === 'category' ? shortCategory(p.name) : p.name}`)
-    else send({ kind: 'default' }, defaultLabel)
+    if (p.kind === 'default') return send({ kind: 'default' }, defaultLabel)
+    const short = q.topic === 'category' ? shortCategory(p.name) : p.name
+    const group = q.topic === 'category' ? groupOf(p.name) : ''
+    if (p.kind === 'select') setPending({ answer: { kind: 'select', id: p.id }, label: short, name: short, hint: group })
+    else setPending({ answer: { kind: 'create', name: p.name }, label: `New ${noun} ${short}`, name: short, hint: [group, `new ${noun}`].filter(Boolean).join(' · ') })
   }
 
   const stop = async () => {
@@ -498,6 +503,26 @@ function QuestionForm({
           </div>
         )}
       </div>
+
+      {pending && (
+        <div className="card pending-answer" role="group" aria-label={`Chosen ${noun}`}>
+          <span className="answer-text">
+            <span className="answer-name">{pending.name}</span>
+            {pending.hint && <span className="answer-hint">{pending.hint}</span>}
+          </span>
+          <div className="pending-actions">
+            <button type="button" className="button secondary" disabled={busy} onClick={() => setPending(undefined)}>
+              Cancel
+            </button>
+            <button type="button" className="button secondary" disabled={busy} onClick={() => setSheet({ search: '' })}>
+              Change
+            </button>
+            <button type="button" className="button primary" disabled={busy} autoFocus onClick={() => send(pending.answer, pending.label)}>
+              {busy ? 'Saving…' : 'Apply'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {keywordDefault !== '' && (
         <div className="remember card">
