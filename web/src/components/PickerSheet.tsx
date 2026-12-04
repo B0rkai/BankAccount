@@ -181,7 +181,17 @@ export function PickerSheet({
   }, [topic, featured, matches])
 
   return (
-    <dialog ref={dialog} className="sheet" onClose={onClose} aria-labelledby="sheet-title">
+    // React bubbles `close` through the component tree: without stopping it, closing this sheet
+    // inside another dialog (Edit transaction) would close that one too, unsaved.
+    <dialog
+      ref={dialog}
+      className="sheet"
+      onClose={(e) => {
+        e.stopPropagation()
+        onClose()
+      }}
+      aria-labelledby="sheet-title"
+    >
       <div className="sheet-head">
         <span className="sheet-grip" aria-hidden="true" />
         <div className="sheet-title">

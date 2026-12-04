@@ -20,7 +20,8 @@
         "deploy/firewall.sh adds Persely's ufw rules (the LAN page from the home LAN, the tailnet page from the tailnet)",
         "Year in review: the comparison with last year shows spent more and spent less side by side, so it lines up with the month chart",
         "Overview: the import and bank-connection banners come before the search field, together under the Windows Hello bar",
-        "Android home-screen icon fills its shape (maskable icons) instead of sitting small on a white tile"
+        "Android home-screen icon fills its shape (maskable icons) instead of sitting small on a white tile",
+        "Fixed: picking a category or client while editing a transaction (or an import row) closed the edit without saving"
     ],
     "released": [
         {
