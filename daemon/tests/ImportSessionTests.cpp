@@ -850,6 +850,40 @@ TEST_F(ImportDaemonTests, UndoReopensTheAnswerAndTakesItsNewKeywordOff) {
 	EXPECT_EQ(r.http_status, 409);
 }
 
+TEST_F(ImportDaemonTests, UndoRemovesTheClientItsAnswerCreated) {
+	json details = Upload();
+	while (!details["question"].is_null() && details["question"]["topic"] != "client") {
+		details = json::parse(AnswerOnce(details).body);
+	}
+	ASSERT_FALSE(details["question"].is_null());
+	const json q = details["question"];
+	const int64_t id = details["id"];
+	size_t clients = 0;
+	db->WithManager([&](const AccountManager& m) { clients = m.CountClients(); });
+	json body{{"row", q["row"]}, {"topic", "client"}, {"kind", "create"}, {"name", "Brand new client"}};
+	QueryApiResult r = Change("a@x", [&](AccountManager& mgr, DaemonDb::Imports& imports) { return AnswerImport(id, body, mgr, imports, "a@x", now); });
+	ASSERT_EQ(r.http_status, 200) << r.body;
+	EXPECT_TRUE(json::parse(r.body)["created"].get<bool>());
+	db->WithManager([&](const AccountManager& m) { EXPECT_EQ(m.CountClients(), clients + 1); });
+
+	const json undo{{"row", q["row"]}, {"topic", "client"}, {"created", true}};
+	r = Change("a@x", [&](AccountManager& mgr, DaemonDb::Imports& imports) { return UndoImportAnswer(id, undo, mgr, imports, "a@x", now); });
+	ASSERT_EQ(r.http_status, 200) << r.body;
+	EXPECT_EQ(json::parse(r.body)["question"]["row"], q["row"]);
+	db->WithManager([&](const AccountManager& m) { EXPECT_EQ(m.CountClients(), clients); });
+	Reopen();
+	db->WithManager([&](const AccountManager& m) { EXPECT_EQ(m.CountClients(), clients); });
+
+	// "Create" with a name that already exists picks that one: nothing new, nothing to remove.
+	String existing;
+	db->WithManager([&](const AccountManager& m) { existing = static_cast<const IIdResolve&>(m).GetClientName(Id(1)); });
+	body["name"] = std::string(existing.utf8_str());
+	r = Change("a@x", [&](AccountManager& mgr, DaemonDb::Imports& imports) { return AnswerImport(id, body, mgr, imports, "a@x", now); });
+	ASSERT_EQ(r.http_status, 200) << r.body;
+	EXPECT_FALSE(json::parse(r.body)["created"].get<bool>());
+	db->WithManager([&](const AccountManager& m) { EXPECT_EQ(m.CountClients(), clients); });
+}
+
 TEST_F(ImportDaemonTests, SeveralRowsAreEditedAtOnce) {
 	const json details = AnswerAll(Upload());
 	const int64_t id = details["id"];

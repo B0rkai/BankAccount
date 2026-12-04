@@ -357,6 +357,7 @@ export interface ImportDetails extends ImportSummary {
   next: ImportRow | null
   previous: (ImportRow | (TransactionRow & { history: true }))[] // near the start: the account's last stored ones
   keyword_added?: boolean // after an answer: its keyword is new (an Undo takes it off again)
+  created?: boolean // after a "create" answer: it made a new client/category (an Undo removes it again)
 }
 
 export interface ImportAnswer {
@@ -399,9 +400,10 @@ export const imports = {
   // row: where to cut (null keeps every row again); left out, the first open row.
   stop: (id: number, row: number | null | undefined, takeOver = false) =>
     post<ImportDetails>(imp(id, '/stop'), row === undefined ? { take_over: takeOver } : { row, take_over: takeOver }),
-  // Takes back the hand answer to a row's topic; `keyword` - the one it added - comes off again.
-  undo: (id: number, undo: { row: number; topic: ImportTopic; keyword?: string; definitive?: boolean }, takeOver = false) =>
-    post<ImportDetails>(imp(id, '/undo'), { ...undo, take_over: takeOver }).then((r) => (undo.keyword ? dataChanged(r) : r)),
+  // Takes back the hand answer to a row's topic; `keyword` - the one it added - comes off again,
+  // and with `created` the client/category it made goes too (unless something uses it by now).
+  undo: (id: number, undo: { row: number; topic: ImportTopic; keyword?: string; definitive?: boolean; created?: boolean }, takeOver = false) =>
+    post<ImportDetails>(imp(id, '/undo'), { ...undo, take_over: takeOver }).then((r) => (undo.keyword || undo.created ? dataChanged(r) : r)),
   rows: (id: number) => request<ImportRows>(imp(id, '/rows')),
   editRows: (id: number, rows: number[], change: TransactionEdit, takeOver = false) =>
     request<{ ok: boolean; rows: ImportRow[] }>(imp(id, '/rows'), { method: 'PATCH', body: JSON.stringify({ rows, ...change, take_over: takeOver }) }),

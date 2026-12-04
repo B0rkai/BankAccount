@@ -57,11 +57,14 @@ QueryApiResult ImportDetails(int64_t id, std::optional<size_t> row, const Accoun
 // row not answered by hand is then worked out again (a new keyword may settle - or reopen -
 // others). Responds ImportDetails() for the first open row. 409 if that question was already
 // answered (another device got there first). Its response also has "keyword_added": whether the
-// keyword is new (an Undo takes only a new one off again).
+// keyword is new (an Undo takes only a new one off again) and "created": whether a "create" made
+// a new client/category (an Undo removes it again).
 QueryApiResult AnswerImport(int64_t id, const nlohmann::json& body, AccountManager& mgr, DaemonDb::Imports& imports, const std::string& actor, std::time_t now);
-// POST /api/v1/imports/{id}/undo: {row, topic, keyword?, definitive?, take_over?} - takes back the
-// hand answer to that row's topic (Undo); `keyword` is the one the answer added (its response said
-// "keyword_added": true), removed again. Responds ImportDetails() for that row if it is open
+// POST /api/v1/imports/{id}/undo: {row, topic, keyword?, definitive?, created?, take_over?} - takes
+// back the hand answer to that row's topic (Undo); `keyword` is the one the answer added (its
+// response said "keyword_added": true), removed again; `created` (its response said so): the new
+// client/category goes too, unless something else - a transaction, another hand answer, another
+// import - uses it by now. Responds ImportDetails() for that row if it is open
 // again, else the first open one; 409 {"stale": true} if that topic isn't answered by hand.
 QueryApiResult UndoImportAnswer(int64_t id, const nlohmann::json& body, AccountManager& mgr, DaemonDb::Imports& imports, const std::string& actor, std::time_t now);
 // POST /api/v1/imports/{id}/stop: {row?, take_over?} - "Stop here": rows from `row` on are dropped

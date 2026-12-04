@@ -928,6 +928,10 @@ void SqliteJournal::AppendRemoveKeyword(QueryTopic topic, Id, const String&, boo
 	m_entities.insert(topic);
 }
 
+void SqliteJournal::AppendRemoveEntity(QueryTopic topic, Id) {
+	m_entities.insert(topic); // the topic's table is written afresh, without it
+}
+
 void SqliteJournal::AppendTruncate(Id account_id, size_t new_size) {
 	auto [it, inserted] = m_truncated_to.emplace(account_id, new_size);
 	if (!inserted) {

@@ -449,7 +449,7 @@ ImportQuestion ImportEngine::Ask(const AccountManager& manager, const ImportSess
 	return q;
 }
 
-bool ImportEngine::Answer(AccountManager& manager, ImportSession& session, const ImportAnswer& answer, std::string& error, bool* keyword_added) {
+bool ImportEngine::Answer(AccountManager& manager, ImportSession& session, const ImportAnswer& answer, std::string& error, bool* keyword_added, bool* created) {
 	const std::optional<ImportQuestion> q = Question(manager, session, answer.row);
 	if (!q || q->topic != answer.topic) {
 		error = "This question was already answered";
@@ -478,7 +478,7 @@ bool ImportEngine::Answer(AccountManager& manager, ImportSession& session, const
 			error = "The new name is empty";
 			return false;
 		}
-		id = manager.CreateId(answer.topic, name);
+		id = manager.CreateId(answer.topic, name, created);
 		if (id == Id(INVALID_ID)) {
 			error = "More than one is called that already - pick one instead";
 			return false;
@@ -512,7 +512,7 @@ bool ImportEngine::Answer(AccountManager& manager, ImportSession& session, const
 	return true;
 }
 
-bool ImportEngine::Unanswer(AccountManager& manager, ImportSession& session, size_t index, QueryTopic topic, const String& keyword, bool definitive, std::string& error) {
+bool ImportEngine::Unanswer(AccountManager& manager, ImportSession& session, size_t index, QueryTopic topic, const String& keyword, bool definitive, std::string& error, bool remove_created) {
 	if (session.state == ImportSession::State::Committed || index >= session.End()) {
 		error = "No such row";
 		return false;
@@ -529,8 +529,19 @@ bool ImportEngine::Unanswer(AccountManager& manager, ImportSession& session, siz
 	if (!word.empty() && id != Id(INVALID_ID)) {
 		manager.RemoveKeyword(topic, id, word, definitive);
 	}
+	const Id answered = id;
 	id = Id(INVALID_ID);
 	how = '?'; // asked again, even if a keyword or the new one's name would now settle it
+	if (remove_created && answered != Id(INVALID_ID)) {
+		// Rows only sorted to it by its name are worked out again below; a hand answer keeps it.
+		bool used = false;
+		for (const ImportRow& other : session.rows) {
+			used = used || (other.how[ImportRow::HowIndex(topic)] == 'm' && TopicId(other, topic) == answered);
+		}
+		if (!used) {
+			manager.RemoveIfUnusedLast(topic, answered);
+		}
+	}
 	Resolve(manager, session);
 	return true;
 }

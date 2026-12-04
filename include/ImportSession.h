@@ -126,12 +126,16 @@ public:
 	// The question for an open row (default: the first one) - its first unresolved topic.
 	static std::optional<ImportQuestion> Question(const AccountManager& manager, const ImportSession& session, std::optional<size_t> row = std::nullopt);
 	// Applies an answer to an open row's question, then Resolve()s. keyword_added: whether its
-	// keyword is new (not one the entity already had - an Undo must leave that one).
-	static bool Answer(AccountManager& manager, ImportSession& session, const ImportAnswer& answer, std::string& error, bool* keyword_added = nullptr);
+	// keyword is new (not one the entity already had - an Undo must leave that one); created:
+	// whether a "create" answer made a new client/category (not one already called that).
+	static bool Answer(AccountManager& manager, ImportSession& session, const ImportAnswer& answer, std::string& error, bool* keyword_added = nullptr, bool* created = nullptr);
 	// Takes back an answer (Undo): the row's `topic` is asked again ('?' - not settled by keywords
-	// or by the name of a client it created, which stays), and `keyword` (if not empty), added with
-	// that answer, comes off what it pointed to. Only a topic answered by hand ('m') can be taken back.
-	static bool Unanswer(AccountManager& manager, ImportSession& session, size_t row, QueryTopic topic, const String& keyword, bool definitive, std::string& error);
+	// or by the name of a client it created), and `keyword` (if not empty), added with that answer,
+	// comes off what it pointed to. With `remove_created` (the answer created it, and no other
+	// import uses it) the new client/category goes too, unless a hand answer here or a stored
+	// transaction uses it, or a newer one was created since. Only a topic answered by hand ('m')
+	// can be taken back.
+	static bool Unanswer(AccountManager& manager, ImportSession& session, size_t row, QueryTopic topic, const String& keyword, bool definitive, std::string& error, bool remove_created = false);
 	// "Stop here": rows from `row` on are dropped on Save (none: keep them all). Can't cut into
 	// the rows that replace stored transactions (FirstStoppableRow()).
 	static bool StopAt(ImportSession& session, std::optional<size_t> row, std::string& error);

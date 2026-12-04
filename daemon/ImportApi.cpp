@@ -348,12 +348,14 @@ QueryApiResult AnswerImport(int64_t id, const json& body, AccountManager& mgr, D
 	}
 	std::string error;
 	bool keyword_added = false;
-	if (!ImportEngine::Answer(mgr, *session, answer, error, &keyword_added)) {
+	bool created = false;
+	if (!ImportEngine::Answer(mgr, *session, answer, error, &keyword_added, &created)) {
 		return MakeErrorResult(400, error);
 	}
 	imports.Changed(id);
 	json details = Details(*session, mgr);
 	details["keyword_added"] = keyword_added;
+	details["created"] = created;
 	return Ok(details);
 }
 
@@ -376,8 +378,23 @@ QueryApiResult UndoImportAnswer(int64_t id, const json& body, AccountManager& mg
 	if (!MayChange(changed, body, actor, now, refusal)) {
 		return refusal;
 	}
+	// "created": the answer made a new client/category - it goes again unless another import uses it.
+	bool remove_created = body.value("created", false);
+	if (remove_created && changed.rows.size() > row) {
+		const ImportRow& r = changed.rows[row];
+		const Id answered = topic == QueryTopic::CLIENT ? r.client_id : topic == QueryTopic::CATEGORY ? r.category_id : r.type_id;
+		for (const ImportSession& other : imports.All()) {
+			if (other.id == id) {
+				continue;
+			}
+			for (const ImportRow& o : other.rows) {
+				const Id used = topic == QueryTopic::CLIENT ? o.client_id : topic == QueryTopic::CATEGORY ? o.category_id : o.type_id;
+				remove_created = remove_created && used != answered;
+			}
+		}
+	}
 	std::string error;
-	if (!ImportEngine::Unanswer(mgr, changed, row, topic, keyword, body.value("definitive", true), error)) {
+	if (!ImportEngine::Unanswer(mgr, changed, row, topic, keyword, body.value("definitive", true), error, remove_created)) {
 		return { 409, json{{"error", error}, {"stale", true}}.dump() };
 	}
 	*session = std::move(changed);

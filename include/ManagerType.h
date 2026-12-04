@@ -199,6 +199,21 @@ public:
 		return false;
 	}
 
+	// Takes back the newest child (`id` must be the last one, not the default) - an import's Undo
+	// of the answer that created it. The callers check that nothing uses it; no other id moves.
+	bool RemoveLast(const Id id) {
+		const size_t s = size();
+		if (s == 0 || (size_t)(Id::Type)id != s - 1 || (m_hasDefault && (Id::Type)id == 0)) {
+			return false;
+		}
+		m_logger.LogInfo() << "Child removed at ID: " << (Id::Type)id << " '" << GetFullName(id).utf8_str() << "'";
+		m_children.erase(m_children.end() - 1);
+		if (m_new_children > 0) {
+			--m_new_children;
+		}
+		return true;
+	}
+
 	bool RemoveKeyword(const Id id, const String& keyword, bool definitive) {
 		if (m_children.at(id)->RemoveKeyword(keyword, definitive)) {
 			m_logger.LogInfo() << "Keyword '" << keyword.utf8_str() << "' removed from ID " << (Id::Type)id << " " << GetName(id).utf8_str();

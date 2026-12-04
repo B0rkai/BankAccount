@@ -25,6 +25,8 @@ public:
 	virtual void AppendTruncate(Id /*account_id*/, size_t /*new_size*/) {}
 	// A keyword was removed from a CLIENT/CATEGORY/TYPE entity.
 	virtual void AppendRemoveKeyword(QueryTopic /*topic*/, Id /*id*/, const String& /*keyword*/, bool /*definitive*/) {}
+	// The newest CLIENT/CATEGORY/TYPE was removed (RemoveIfUnusedLast) - no other id moved.
+	virtual void AppendRemoveEntity(QueryTopic /*topic*/, Id /*id*/) {}
 	// A client got a new account number (import, CreateClientId).
 	virtual void AppendClientAccountNumber(Id /*client_id*/, const String& /*account_number*/) {}
 	// The stored exchange rates changed (UpdateExchangeRates).

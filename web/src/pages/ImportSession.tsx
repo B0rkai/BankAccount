@@ -85,6 +85,7 @@ interface Answered {
   topic: ImportTopic
   keyword?: string // only one the answer added
   definitive: boolean
+  created?: boolean // it made a new client/category
   text: string
 }
 
@@ -100,6 +101,7 @@ async function answerRow(details: ImportDetails, answer: ImportAnswer, label: st
       topic: answer.topic,
       keyword: d.keyword_added ? answer.keyword?.trim() : undefined,
       definitive: answer.definitive ?? true,
+      created: d.created,
       text: settled > 0 ? `${label} · and ${formatCount(settled)} more ${settled === 1 ? 'row' : 'rows'} sorted` : label,
     },
   }
@@ -158,7 +160,7 @@ export function ImportPage({ params }: { params: URLSearchParams }) {
   const undo = async (a: Answered) => {
     setToast(undefined)
     try {
-      const d = await withTakeOver((takeOver) => imports.undo(id, { row: a.row, topic: a.topic, keyword: a.keyword, definitive: a.definitive }, takeOver))
+      const d = await withTakeOver((takeOver) => imports.undo(id, { row: a.row, topic: a.topic, keyword: a.keyword, definitive: a.definitive, created: a.created }, takeOver))
       setDetails(d)
       // Answering one by one: back to that question.
       if (view === 'answer' && d.question?.row === a.row) navigate(importLink(id, { row: a.row }), { replace: true })

@@ -581,7 +581,7 @@ void AccountManager::Merge(const QueryTopic topic, const IdSet& from, const Id t
 	}
 }
 
-Id AccountManager::CreateId(const QueryTopic topic, const String& name) {
+Id AccountManager::CreateId(const QueryTopic topic, const String& name, bool* created) {
 	Id ret(0);
 	size_t size_before = 0;
 	size_t size_after = 0;
@@ -607,6 +607,9 @@ Id AccountManager::CreateId(const QueryTopic topic, const String& name) {
 	if (size_after != size_before) {
 		Modified();
 		m_journal.AppendCreate(topic, ret, name);
+	}
+	if (created) {
+		*created = size_after != size_before;
 	}
 	return ret;
 }
@@ -859,6 +862,34 @@ StringVector AccountManager::GetClientAccountNumbers(const Id client_id) const {
 		}
 	}
 	return numbers;
+}
+
+bool AccountManager::RemoveIfUnusedLast(const QueryTopic topic, const Id id) {
+	if (!IsValidId(topic, id) || (Id::Type)id == 0) {
+		return false;
+	}
+	for (const Account* account : m_accounts) {
+		for (size_t i = 0; i < account->Size(); ++i) {
+			const Transaction& tr = account->GetTransactionAt(i);
+			const Id used = topic == QueryTopic::CLIENT ? tr.GetClientId() : topic == QueryTopic::CATEGORY ? tr.GetCategoryId() : tr.GetTypeId();
+			if (used == id) {
+				return false;
+			}
+		}
+	}
+	bool change = false;
+	if (topic == QueryTopic::TYPE) {
+		change = m_ttype_man.RemoveLast(id);
+	} else if (topic == QueryTopic::CLIENT) {
+		change = m_client_man.RemoveLast(id);
+	} else if (topic == QueryTopic::CATEGORY) {
+		change = m_category_system.RemoveLast(id);
+	}
+	if (change) {
+		Modified();
+		m_journal.AppendRemoveEntity(topic, id);
+	}
+	return change;
 }
 
 bool AccountManager::RemoveKeyword(const QueryTopic topic, const Id id, const String& keyword, bool definitive) {

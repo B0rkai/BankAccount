@@ -113,8 +113,12 @@ public:
 
 	String GetLastRecordDate() const;
 
-	Id CreateId(const QueryTopic topic, const String& name);
+	// created (optional): whether it is new, not an existing one already called that.
+	Id CreateId(const QueryTopic topic, const String& name, bool* created = nullptr);
 	void AddKeyword(const QueryTopic topic, Id id, const String& keyword, bool definitive = true);
+	// Removes a CLIENT/CATEGORY/TYPE that is the newest one (the last id, so no other id moves)
+	// and that no transaction uses - an import answer's new client taken back. False otherwise.
+	bool RemoveIfUnusedLast(const QueryTopic topic, Id id);
 	// Renames a CLIENT/CATEGORY/TYPE/ACCOUNT's own name - never its group/bank, which is
 	// left untouched (a separate, not-yet-built feature). CLIENT/CATEGORY/TYPE go
 	// through the shared ManagerType<Child>::Rename(); ACCOUNT is handled directly here
