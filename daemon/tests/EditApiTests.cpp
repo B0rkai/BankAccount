@@ -151,9 +151,9 @@ TEST_F(EditApiTests, AWeekendIsConvertedWithFridaysRate) {
 	for (uint16_t day = 45999; day <= 46003; ++day) {
 		fetched.SetStoredRate(EUR, day, 4.00 + (day - 45999) / 100.0);
 	}
-	EXPECT_TRUE(mgr.ApplyFetchedExchangeRates(fetched));
+	EXPECT_TRUE(mgr.ApplyFetchedExchangeRates(fetched, 46010));
 	const StringTable table = mgr.GetExchangeRateTable(EUR);
 	ASSERT_EQ(table.size(), 5u); // header + Tue, Wed, Thu (transactions) + Fri (for Saturday)
 	EXPECT_EQ(table.back()[1], "404.0000"); // Friday's
-	EXPECT_FALSE(mgr.ApplyFetchedExchangeRates(fetched)); // nothing new the second time
+	EXPECT_FALSE(mgr.ApplyFetchedExchangeRates(fetched, 46010)); // nothing new the second time (and the same day confirms nothing)
 }

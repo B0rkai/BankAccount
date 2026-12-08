@@ -1,6 +1,9 @@
 #include "gtest/gtest.h"
 #include "ExchangeRateHistory.h"
 #include <sstream>
+#include <set>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -149,6 +152,94 @@ TEST(ExchangeRateHistoryTest, StreamInFromExhaustedStreamLeavesHistoryEmpty) {
     hist.StreamIn(empty);
 
     EXPECT_FALSE(hist.HasRate(EUR, Date(2, 1, 2024)));
+}
+
+// MNB's answer with one EUR rate per given date.
+ExchangeRateHistory Answer(std::initializer_list<std::pair<uint16_t, double>> rates) {
+    ExchangeRateHistory answer;
+    for (const auto& [date, rate] : rates) {
+        answer.AddRate(EUR, date, rate);
+    }
+    return answer;
+}
+
+TEST(ExchangeRateChecksTest, ARateSettlesWhenALaterAnswerAgrees) {
+    const uint16_t tue = Date(1, 12, 2026);
+    ExchangeRateHistory hist;
+    std::vector<std::string> notes;
+    ASSERT_TRUE(hist.Merge(Answer({ { tue, 370.5 } }), tue + 1, notes));
+    EXPECT_EQ(hist.GetCheck(EUR, tue).confirmations, 1);
+    EXPECT_EQ(hist.GetCheck(EUR, tue).checked_on, tue + 1);
+    // The same day again proves nothing new.
+    ASSERT_TRUE(hist.Merge(Answer({ { tue, 370.5 } }), tue + 1, notes));
+    EXPECT_EQ(hist.GetCheck(EUR, tue).confirmations, 1);
+    // Due for a re-check a month on, not before.
+    EXPECT_TRUE(hist.RecheckDates(tue + 30).empty());
+    EXPECT_EQ(hist.RecheckDates(tue + 31), std::set<uint16_t>{ tue });
+    ASSERT_TRUE(hist.Merge(Answer({ { tue, 370.5 } }), tue + 31, notes));
+    EXPECT_EQ(hist.GetCheck(EUR, tue).confirmations, ExchangeRateHistory::SETTLED);
+    EXPECT_TRUE(hist.RecheckDates(tue + 400).empty()); // settled: never asked again
+    EXPECT_TRUE(notes.empty());
+}
+
+TEST(ExchangeRateChecksTest, ADifferentAnswerReplacesAnUnsettledRateButNotASettledOne) {
+    const uint16_t tue = Date(1, 12, 2026), wed = tue + 1;
+    ExchangeRateHistory hist;
+    std::vector<std::string> notes;
+    ASSERT_TRUE(hist.Merge(Answer({ { tue, 370.5 }, { wed, 371.0 } }), wed, notes));
+    ASSERT_TRUE(hist.Merge(Answer({ { tue, 370.5 } }), wed + 31, notes)); // tue settles
+    ASSERT_TRUE(hist.Merge(Answer({ { tue, 372.0 }, { wed, 371.5 } }), wed + 32, notes));
+    EXPECT_DOUBLE_EQ(hist.GetRate(EUR, tue), 3.705); // settled: kept
+    EXPECT_DOUBLE_EQ(hist.GetRate(EUR, wed), 3.715); // unsettled: replaced, unsettled again
+    EXPECT_EQ(hist.GetCheck(EUR, wed).confirmations, 1);
+    EXPECT_EQ(hist.GetCheck(EUR, wed).checked_on, wed + 32);
+    EXPECT_EQ(notes.size(), 2u);
+}
+
+TEST(ExchangeRateChecksTest, AnImplausibleAnswerIsRefusedWhole) {
+    const uint16_t mon = Date(7, 12, 2026), tue = mon + 1, wed = mon + 2;
+    ExchangeRateHistory hist;
+    std::vector<std::string> notes;
+    // Out of range (e.g. a rate per 100 units read as per one): nothing of the answer is taken.
+    EXPECT_FALSE(hist.Merge(Answer({ { mon, 368.0 }, { tue, 36857.0 } }), wed, notes));
+    EXPECT_FALSE(hist.HasRate(EUR, mon));
+    EXPECT_FALSE(notes.empty());
+    // A spike: one day far from both neighbours, which agree.
+    EXPECT_FALSE(hist.Merge(Answer({ { mon, 368.0 }, { tue, 410.0 }, { wed, 369.0 } }), wed, notes));
+    EXPECT_FALSE(hist.HasRate(EUR, mon));
+    // ...also between settled stored rates.
+    ASSERT_TRUE(hist.Merge(Answer({ { mon, 368.0 }, { wed, 369.0 } }), wed, notes));
+    ASSERT_TRUE(hist.Merge(Answer({ { mon, 368.0 }, { wed, 369.0 } }), wed + 31, notes));
+    EXPECT_FALSE(hist.Merge(Answer({ { tue, 330.0 } }), wed + 31, notes));
+    EXPECT_FALSE(hist.HasRate(EUR, tue));
+    // A normal day's move is fine.
+    EXPECT_TRUE(hist.Merge(Answer({ { tue, 369.5 } }), wed + 31, notes));
+    // With a neighbour on one side only, a jump of more than 30%.
+    EXPECT_FALSE(hist.Merge(Answer({ { wed + 1, 500.0 } }), wed + 31, notes));
+}
+
+TEST(ExchangeRateChecksTest, ALastingMoveIsHistoryNotAnError) {
+    // The franc on 2015-01-15: +20% overnight, and it stayed there.
+    const uint16_t wed = Date(14, 1, 2015);
+    ExchangeRateHistory answer;
+    answer.AddRate(CHF, wed - 1, 265.9);
+    answer.AddRate(CHF, wed, 266.33);
+    answer.AddRate(CHF, wed + 1, 319.27);
+    answer.AddRate(CHF, wed + 2, 315.0);
+    ExchangeRateHistory hist;
+    std::vector<std::string> notes;
+    EXPECT_TRUE(hist.Merge(answer, wed + 10, notes));
+    EXPECT_TRUE(notes.empty());
+}
+
+TEST(ExchangeRateChecksTest, RatesStoredBeforeChecksExistedAreDueAtOnce) {
+    ExchangeRateHistory hist;
+    const uint16_t tue = Date(1, 12, 2026);
+    hist.SetStoredRate(EUR, tue, 3.705); // loaded without a check
+    EXPECT_EQ(hist.RecheckDates(tue + 1), std::set<uint16_t>{ tue });
+    std::vector<std::string> notes;
+    ASSERT_TRUE(hist.Merge(Answer({ { tue, 370.5 } }), tue + 1, notes));
+    EXPECT_EQ(hist.GetCheck(EUR, tue).confirmations, ExchangeRateHistory::SETTLED);
 }
 
 }

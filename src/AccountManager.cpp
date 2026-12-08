@@ -4,6 +4,7 @@
 #include <fstream>
 #include <set>
 #include <memory>
+#include <wx/datetime.h>
 #include "AccountManager.h"
 #include "CommonTypes.h"
 #include "Account.h"
@@ -765,52 +766,56 @@ void AccountManager::ApplyEdit(const TransactionIdentity& identity, WQueryElemen
 	}
 }
 
-bool AccountManager::HasMissingExchangeRates() const {
-	for (const Account* acc : m_accounts) {
-		CurrencyType type = acc->GetCurrency()->Type();
-		if ((type == HUF) || !acc->Size()) {
-			continue;
-		}
-		uint16_t min_date = acc->GetFirstRecord()->GetDate();
-		uint16_t max_date = acc->GetLastRecord()->GetDate();
-		if (!m_exchange_rates.FindMissingDates(type, min_date, max_date).empty()) {
-			return true;
+std::set<uint16_t> AccountManager::ExchangeRateDatesToFetch(uint16_t today) const {
+	std::set<uint16_t> missing;
+	for (uint16_t date : ExchangeRateDates()) {
+		const bool recent = (int)today - (int)date <= 14;
+		if (!m_exchange_rates.HasRateNear(date) || (recent && !IsWeekend(date) && !m_exchange_rates.HasRateOn(date))) {
+			missing.insert(date);
 		}
 	}
-	return false;
+	std::set<uint16_t> dates = ExchangeRateHistory::WithLookback(missing);
+	const std::set<uint16_t> recheck = m_exchange_rates.RecheckDates(today);
+	dates.insert(recheck.begin(), recheck.end());
+	return dates;
 }
 
-void AccountManager::UpdateExchangeRates(const std::function<void(const std::string&)>& report_phase, FetchCancelToken* cancel_token, IExchangeRateFetcher& fetcher) {
-	// Only dates our own transactions actually fall on are worth caching a rate for - anything
-	// more bloats the saved database with rates nothing ever looks up. Computed
-	// and pruned against unconditionally (not just when a fetch is about to happen) so that
-	// rates cached before this existed get cleaned out the first time this runs, even if
-	// nothing new turns out to be missing.
-	std::set<uint16_t> wanted_dates;
-	for (Account* acc : m_accounts) {
-		for (size_t i = 0; i < acc->Size(); ++i) {
-			wanted_dates.insert(acc->GetTransactionAt(i).GetDate());
-		}
+bool AccountManager::HasMissingExchangeRates(uint16_t today) const {
+	return !ExchangeRateDatesToFetch(today).empty();
+}
+
+namespace {
+uint16_t TodayOrNow(uint16_t today) {
+	if (today) {
+		return today;
 	}
-	size_t pruned = m_exchange_rates.KeepRatesFor(wanted_dates);
+	if (Today* t = GetToday()) {
+		return t->GetInExcelFormat();
+	}
+	const wxDateTime d = wxDateTime::Today();
+	return (uint16_t)DMYToExcelSerialDate(d.GetDay(), d.GetMonth() + 1, d.GetYear());
+}
+} // namespace
+
+void AccountManager::UpdateExchangeRates(const std::function<void(const std::string&)>& report_phase, FetchCancelToken* cancel_token, IExchangeRateFetcher& fetcher, uint16_t today) {
+	today = TodayOrNow(today);
+	// Only dates our own transactions actually fall on are worth caching a rate for - anything
+	// more bloats the saved database with rates nothing ever looks up. Pruned unconditionally
+	// (not just when a fetch is about to happen) so stale rates go even if nothing is missing.
+	size_t pruned = m_exchange_rates.KeepRatesFor(ExchangeRateDates());
 	if (pruned) {
 		m_logger.LogInfo() << "Exchange rates: pruned " << pruned << " cached rate(s) no transaction is converted with";
 		Modified();
 		m_journal.AppendExchangeRates();
 	}
-	if (!HasMissingExchangeRates()) {
-		m_logger.LogInfo() << "Exchange rates: nothing missing, skipping MNB download";
+	const std::set<uint16_t> fetch_dates = ExchangeRateDatesToFetch(today);
+	if (fetch_dates.empty()) {
+		m_logger.LogInfo() << "Exchange rates: nothing missing or due for a re-check";
 		return;
 	}
-	// One fetch covers every tracked currency, whichever account(s) triggered it. The days
-	// before each date come too, so a weekend or holiday keeps the last rate published before
-	// it (Friday's for a Saturday).
-	const std::set<uint16_t> fetch_dates = ExchangeRateHistory::WithLookback(wanted_dates);
-	if (fetcher.Fetch(m_exchange_rates, report_phase, &fetch_dates, cancel_token)) {
-		m_exchange_rates.KeepRatesFor(wanted_dates);
-		m_logger.LogInfo() << "Exchange rates: MNB rates fetched and applied";
-		Modified();
-		m_journal.AppendExchangeRates();
+	ExchangeRateHistory fetched;
+	if (fetcher.Fetch(fetched, report_phase, &fetch_dates, cancel_token)) {
+		ApplyFetchedExchangeRates(fetched, today);
 	}
 }
 
@@ -926,14 +931,20 @@ std::set<uint16_t> AccountManager::ExchangeRateDates() const {
 	return dates;
 }
 
-bool AccountManager::ApplyFetchedExchangeRates(const ExchangeRateHistory& fetched) {
-	const std::set<uint16_t> wanted = ExchangeRateDates();
+bool AccountManager::ApplyFetchedExchangeRates(const ExchangeRateHistory& fetched, uint16_t today, bool* refused) {
 	ExchangeRateHistory updated = m_exchange_rates;
-	fetched.ForEachStoredRate([&](CurrencyType type, uint16_t date, double stored_rate) {
-		updated.SetStoredRate(type, date, stored_rate);
-	});
-	updated.KeepRatesFor(wanted); // e.g. Friday's rate for a Saturday
-	// Tolerant: the same published rate parsed from the old text format can differ in the last bit.
+	std::vector<std::string> notes;
+	const bool sane = updated.Merge(fetched, today, notes);
+	for (const std::string& note : notes) {
+		(sane ? m_logger.LogWarn() : m_logger.LogError()) << "Exchange rates: " << note;
+	}
+	if (refused) {
+		*refused = !sane;
+	}
+	if (!sane) {
+		return false;
+	}
+	updated.KeepRatesFor(ExchangeRateDates()); // e.g. Friday's rate for a Saturday
 	if (updated.SameRatesAs(m_exchange_rates)) {
 		return false;
 	}

@@ -1,4 +1,5 @@
 #include <cmath>
+#include <algorithm>
 #include <iterator>
 #include "ExchangeRateHistory.h"
 
@@ -27,6 +28,153 @@ void ExchangeRateHistory::AddRate(CurrencyType type, uint16_t date, double natur
 		return;
 	}
 	m_rates[type][date] = natural_rate / 100.;
+}
+
+ExchangeRateHistory::Check ExchangeRateHistory::GetCheck(CurrencyType type, uint16_t date) const {
+	if (type >= Currency_Count) {
+		return {};
+	}
+	auto it = m_checks[type].find(date);
+	return it == m_checks[type].end() ? Check{} : it->second;
+}
+
+void ExchangeRateHistory::SetCheck(CurrencyType type, uint16_t date, Check check) {
+	if (type < Currency_Count && m_rates[type].count(date)) {
+		m_checks[type][date] = check;
+	}
+}
+
+namespace {
+bool SameRate(double a, double b) {
+	return std::abs(a - b) <= 1e-9 * std::max(std::abs(a), std::abs(b));
+}
+std::string Describe(CurrencyType type, uint16_t date, double stored_rate) {
+	return std::string(MakeCurrency(type)->GetShortName()) + " " + std::string(DateAsString(date).utf8_str()) + " "
+		+ std::to_string(stored_rate * 100.);
+}
+} // namespace
+
+bool ExchangeRateHistory::Merge(const ExchangeRateHistory& fetched, uint16_t today, std::vector<std::string>& notes) {
+	// Sanity first: one implausible rate and the whole answer is suspect.
+	bool sane = true;
+	for (int c = 0; c < Currency_Count; ++c) {
+		const CurrencyType type = static_cast<CurrencyType>(c);
+		for (const auto& [date, rate] : fetched.m_rates[c]) {
+			const double natural = rate * 100.;
+			if (!(natural >= MIN_RATE && natural <= MAX_RATE)) {
+				notes.push_back("refused, out of range: " + Describe(type, date, rate));
+				sane = false;
+				continue;
+			}
+			// Its trusted neighbours: the answer's own rates and settled stored ones, within the window.
+			auto neighbour = [&](bool later, uint16_t& at) -> double {
+				double found = 0.;
+				at = 0;
+				auto consider = [&](const std::map<uint16_t, double>& rates, bool settled_only) {
+					for (auto it = later ? rates.upper_bound(date) : rates.lower_bound(date); ; ) {
+						if (!later) {
+							if (it == rates.begin()) {
+								return;
+							}
+							--it;
+						} else if (it == rates.end()) {
+							return;
+						}
+						const int gap = later ? it->first - date : date - it->first;
+						if (gap > SANITY_WINDOW_DAYS || (at && (later ? it->first >= at : it->first <= at))) {
+							return;
+						}
+						if (!settled_only || GetCheck(type, it->first).confirmations >= SETTLED) {
+							found = it->second;
+							at = it->first;
+							return;
+						}
+						if (later) {
+							++it;
+						}
+					}
+				};
+				consider(fetched.m_rates[c], false);
+				consider(m_rates[c], true);
+				return found;
+			};
+			uint16_t before_date = 0, after_date = 0;
+			const double before = neighbour(false, before_date), after = neighbour(true, after_date);
+			auto moved = [&](double from) { return std::abs(rate / from - 1.); };
+			// A spike - away from both neighbours while they agree - is an error; a lasting move
+			// (the franc on 2015-01-15: +20% overnight) is history.
+			const bool spike = before_date && after_date && moved(before) > MAX_MOVE && moved(after) > MAX_MOVE
+				&& std::abs(before / after - 1.) <= MAX_MOVE / 2;
+			const bool lone_jump = (before_date && !after_date && moved(before) > MAX_SHIFT) || (after_date && !before_date && moved(after) > MAX_SHIFT);
+			if (spike || lone_jump) {
+				const uint16_t ref_date = before_date ? before_date : after_date;
+				notes.push_back("refused, out of line with " + Describe(type, ref_date, before_date ? before : after) + ": " + Describe(type, date, rate));
+				sane = false;
+			}
+		}
+	}
+	if (!sane) {
+		return false;
+	}
+	for (int c = 0; c < Currency_Count; ++c) {
+		const CurrencyType type = static_cast<CurrencyType>(c);
+		for (const auto& [date, rate] : fetched.m_rates[c]) {
+			auto it = m_rates[c].find(date);
+			if (it == m_rates[c].end()) {
+				m_rates[c][date] = rate;
+				m_checks[c][date] = Check{ 1, today };
+				continue;
+			}
+			Check check = GetCheck(type, date);
+			if (SameRate(it->second, rate)) {
+				if (check.checked_on != today && check.confirmations < 255) {
+					++check.confirmations; // another day's answer agrees
+				}
+				check.checked_on = today;
+			} else if (check.confirmations >= SETTLED) {
+				notes.push_back("kept the settled " + Describe(type, date, it->second) + ", MNB now says " + std::to_string(rate * 100.));
+				continue;
+			} else {
+				notes.push_back("replaced the unsettled " + Describe(type, date, it->second) + " with " + std::to_string(rate * 100.));
+				it->second = rate;
+				check = Check{ 1, today };
+			}
+			m_checks[c][date] = check;
+		}
+	}
+	return true;
+}
+
+std::set<uint16_t> ExchangeRateHistory::RecheckDates(uint16_t today) const {
+	std::set<uint16_t> dates;
+	for (int c = 0; c < Currency_Count; ++c) {
+		for (const auto& [date, rate] : m_rates[c]) {
+			const Check check = GetCheck(static_cast<CurrencyType>(c), date);
+			if (check.confirmations < SETTLED && (int)today - (int)check.checked_on >= RECHECK_AFTER_DAYS) {
+				dates.insert(date);
+			}
+		}
+	}
+	return dates;
+}
+
+bool ExchangeRateHistory::HasRateNear(uint16_t date) const {
+	for (int c = 0; c < Currency_Count; ++c) {
+		auto it = m_rates[c].upper_bound(date);
+		if (it != m_rates[c].begin() && date - std::prev(it)->first <= LOOKBACK_DAYS) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool ExchangeRateHistory::HasRateOn(uint16_t date) const {
+	for (int c = 0; c < Currency_Count; ++c) {
+		if (m_rates[c].count(date)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 std::vector<uint16_t> ExchangeRateHistory::FindMissingDates(CurrencyType type, uint16_t min_date, uint16_t max_date) const {
@@ -69,6 +217,7 @@ size_t ExchangeRateHistory::KeepRatesFor(const std::set<uint16_t>& dates) {
 			if (used.count(it->first)) {
 				++it;
 			} else {
+				m_checks[c].erase(it->first);
 				it = rates.erase(it);
 				++removed;
 			}
@@ -96,6 +245,10 @@ bool ExchangeRateHistory::SameRatesAs(const ExchangeRateHistory& other) const {
 		}
 		for (auto ia = a.begin(), ib = b.begin(); ia != a.end(); ++ia, ++ib) {
 			if (ia->first != ib->first || std::abs(ia->second - ib->second) > 1e-9 * std::abs(ib->second)) {
+				return false;
+			}
+			const Check ca = GetCheck(static_cast<CurrencyType>(c), ia->first), cb = other.GetCheck(static_cast<CurrencyType>(c), ib->first);
+			if (ca.confirmations != cb.confirmations || ca.checked_on != cb.checked_on) {
 				return false;
 			}
 		}
@@ -128,6 +281,7 @@ void ExchangeRateHistory::StreamOut(std::ostream& out) const {
 
 void ExchangeRateHistory::StreamIn(std::istream& in) {
 	for (int c = 0; c < Currency_Count; ++c) {
+		m_checks[c].clear();
 		m_rates[c].clear();
 		if (!in.good() || (in.peek() == std::char_traits<char>::eof())) {
 			continue; // older save files predate exchange-rate history; leave this currency empty

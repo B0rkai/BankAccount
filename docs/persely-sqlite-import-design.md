@@ -80,6 +80,9 @@ CREATE TABLE transactions(
 
 CREATE TABLE exchange_rates(currency TEXT NOT NULL, date INTEGER NOT NULL, rate REAL NOT NULL,
                             PRIMARY KEY(currency, date));
+-- How often MNB confirmed each rate (2+: settled); a rate without a row is due for a re-check.
+CREATE TABLE exchange_rate_checks(currency TEXT NOT NULL, date INTEGER NOT NULL,
+  confirmations INTEGER NOT NULL, checked_on INTEGER NOT NULL, PRIMARY KEY(currency, date));
 
 CREATE TABLE import_sessions(...);  -- §3
 CREATE TABLE import_rows(...);      -- §3

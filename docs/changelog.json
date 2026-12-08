@@ -24,7 +24,8 @@
         "Fixed: picking a category or client while editing a transaction (or an import row) closed the edit without saving",
         "Import: undoing an answer that created a new client or category removes it again (unless something else uses it by then)",
         "Import: a client or category picked from the search sheet waits for Apply (with Cancel or Change) instead of answering - and adding its keyword - at once",
-        "Exchange rates come from MNB's web service, only for the days transactions need (well under a second), instead of downloading MNB's whole spreadsheet archive"
+        "Exchange rates come from MNB's web service, only for the days transactions need (well under a second), instead of downloading MNB's whole spreadsheet archive",
+        "Exchange rates are checked: an MNB answer with an implausible rate (out of range, or a one-day spike) is refused whole, and a new rate is asked again a month later - settled once two answers on different days agree; a settled rate is never overwritten by a different answer (logged instead). Only missing days are fetched now, not every day each time"
     ],
     "released": [
         {

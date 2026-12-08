@@ -401,9 +401,10 @@ bool ExtractUpload(const std::string& file_name, const std::string& content, Raw
 	return written;
 }
 
-// Downloads MNB's rates without holding the database lock (it takes 10-30 s), then takes the
-// ones the transactions need in one write. False (with `message`) if nothing was needed, another
-// update is running, or the download/write failed.
+// Asks MNB for the missing rates and the unsettled ones due for a re-check without holding the
+// database lock, then applies the answer in one write (refused whole if it fails the sanity
+// check). False (with `message`) if nothing was due, another update is running, or the
+// fetch/check/write failed.
 bool UpdateExchangeRates(DaemonDb& db, std::atomic<bool>& running, const std::string& actor, std::string& message) {
 	if (running.exchange(true)) {
 		message = "An update is already running";
@@ -413,31 +414,28 @@ bool UpdateExchangeRates(DaemonDb& db, std::atomic<bool>& running, const std::st
 		std::atomic<bool>& flag;
 		~Done() { flag = false; }
 	} done{running};
-	std::set<uint16_t> dates;
-	bool missing = false;
-	db.WithManager([&](const AccountManager& mgr) {
-		dates = mgr.ExchangeRateDates();
-		missing = mgr.HasMissingExchangeRates();
-	});
-	if (!missing) {
-		message = "All exchange rates are already there";
+	const uint16_t today = GetToday()->GetInExcelFormat();
+	std::set<uint16_t> fetch_dates;
+	db.WithManager([&](const AccountManager& mgr) { fetch_dates = mgr.ExchangeRateDatesToFetch(today); });
+	if (fetch_dates.empty()) {
+		message = "All exchange rates are there, none due for a re-check";
 		return false;
 	}
-	// The days before each date too: a weekend is converted with Friday's rate.
-	const std::set<uint16_t> fetch_dates = ExchangeRateHistory::WithLookback(dates);
 	ExchangeRateHistory fetched;
 	if (!MnbExchangeRateFetcher::Instance().Fetch(fetched, nullptr, &fetch_dates, nullptr)) {
-		message = "Downloading the rates from MNB failed";
+		message = "Asking MNB for the rates failed";
 		return false;
 	}
 	bool changed = false;
+	bool refused = false;
 	if (!db.Write(actor, [&](AccountManager& mgr) {
-			changed = mgr.ApplyFetchedExchangeRates(fetched);
+			changed = mgr.ApplyFetchedExchangeRates(fetched, today, &refused);
 			return true;
 		}, message)) {
 		return false;
 	}
-	message = changed ? "Exchange rates updated" : "MNB had no new rates";
+	message = refused ? "MNB's answer failed the sanity check - nothing stored (see the log)"
+		: changed ? "Exchange rates updated" : "MNB had no new rates";
 	return changed;
 }
 

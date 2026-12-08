@@ -53,6 +53,13 @@ CREATE TABLE exchange_rates(currency TEXT NOT NULL, date INTEGER NOT NULL, rate 
                             PRIMARY KEY(currency, date));
 )SQL";
 
+// How often MNB confirmed each exchange rate (ExchangeRateHistory::Check) - created on first
+// use like the import tables; a rate without a row here is unsettled and due for a re-check.
+const char* const RATE_CHECKS_SQL = R"SQL(
+CREATE TABLE IF NOT EXISTS exchange_rate_checks(currency TEXT NOT NULL, date INTEGER NOT NULL,
+  confirmations INTEGER NOT NULL, checked_on INTEGER NOT NULL, PRIMARY KEY(currency, date));
+)SQL";
+
 // Import sessions - section 3 of the design. Created on first use (IF NOT EXISTS) rather than
 // with a schema version bump, so a database converted before they existed needs no migration.
 const char* const IMPORT_SCHEMA_SQL = R"SQL(
@@ -252,6 +259,14 @@ bool SaveExchangeRates(sqlite3* db, const ExchangeRateHistory& rates, std::strin
 			ok = false;
 		}
 	});
+	Stmt check(db, "INSERT INTO exchange_rate_checks(currency, date, confirmations, checked_on) VALUES(?, ?, ?, ?)");
+	rates.ForEachCheck([&](CurrencyType type, uint16_t date, const ExchangeRateHistory::Check& c) {
+		if (ok && !check.BindText(1, std::string(MakeCurrency(type)->GetShortName())).BindInt(2, date)
+				.BindInt(3, c.confirmations).BindInt(4, c.checked_on).Run()) {
+			error = "exchange_rate_checks: " + check.Error();
+			ok = false;
+		}
+	});
 	return ok;
 }
 
@@ -381,7 +396,7 @@ bool SqliteStore::SaveAll(const AccountManager& manager, const std::string& sour
 	}
 	std::string error;
 	auto save = [&]() -> bool {
-		if (!Exec(SCHEMA_SQL) || !Exec(IMPORT_SCHEMA_SQL)) {
+		if (!Exec(SCHEMA_SQL) || !Exec(IMPORT_SCHEMA_SQL) || !Exec(RATE_CHECKS_SQL)) {
 			return false;
 		}
 		const std::string now = NowIso();
@@ -554,6 +569,19 @@ bool SqliteStore::LoadAll(AccountManager& manager) {
 			return Fail("exchange_rates: " + select.Error());
 		}
 	}
+	if (Stmt(m_db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'exchange_rate_checks'").Next()) {
+		Stmt select(m_db, "SELECT currency, date, confirmations, checked_on FROM exchange_rate_checks");
+		while (select.Next()) {
+			CurrencyType currency;
+			if (ParseCurrency(select.Text(0), currency)) {
+				manager.m_exchange_rates.SetCheck(currency, (uint16_t)select.Int(1),
+					ExchangeRateHistory::Check{ (uint8_t)std::min<int64_t>(select.Int(2), 255), (uint16_t)select.Int(3) });
+			}
+		}
+		if (!select.Ok()) {
+			return Fail("exchange_rate_checks: " + select.Error());
+		}
+	}
 	m_logger.LogInfo() << "Loaded " << manager.CountAccounts() << " accounts, " << manager.CountTransactions() << " transactions from '" << m_path << "'";
 	return true;
 }
@@ -668,7 +696,8 @@ bool SqliteStore::WriteChanges(const AccountManager& manager, const SqliteJourna
 		}
 
 		if (journal.m_exchange_rates
-				&& (!Run(m_db, "DELETE FROM exchange_rates", error) || !SaveExchangeRates(m_db, manager.m_exchange_rates, error))) {
+				&& (!Exec(RATE_CHECKS_SQL) || !Run(m_db, "DELETE FROM exchange_rates", error) || !Run(m_db, "DELETE FROM exchange_rate_checks", error)
+					|| !SaveExchangeRates(m_db, manager.m_exchange_rates, error))) {
 			return false;
 		}
 		// Exchange rates alone are MNB's data, not a change of the user's: refreshing from the .baf

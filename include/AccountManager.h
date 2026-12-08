@@ -60,12 +60,18 @@ public:
 	Id SuggestCategory(const Transaction& tr) const;
 	// Every date a transaction falls on: the exchange rates worth keeping.
 	std::set<uint16_t> ExchangeRateDates() const;
-	bool HasMissingExchangeRates() const;
-	// Takes from `fetched` (downloaded for ExchangeRateHistory::WithLookback(ExchangeRateDates()))
-	// the rate each transaction date is converted with - Friday's for a Saturday - and drops the
-	// rest, like UpdateExchangeRates() does after a download, for a caller that downloads without
-	// holding this manager's lock. True if anything changed.
-	bool ApplyFetchedExchangeRates(const ExchangeRateHistory& fetched);
+	// What to ask MNB for on `today`: the transaction dates without a rate (none on or in the
+	// LOOKBACK_DAYS before them, or - in the last two weeks - none on a weekday itself, which MNB
+	// may publish later that day), with their lookback days, plus the unsettled rates due for a
+	// re-check (ExchangeRateHistory::RecheckDates). Empty: nothing to do.
+	std::set<uint16_t> ExchangeRateDatesToFetch(uint16_t today) const;
+	bool HasMissingExchangeRates(uint16_t today) const;
+	// Takes MNB's answer `fetched` (for ExchangeRateDatesToFetch(), received `today`) through
+	// ExchangeRateHistory::Merge() - refused whole if it fails the sanity check - then keeps the
+	// rate each transaction date is converted with (Friday's for a Saturday) and drops the rest,
+	// for a caller that downloads without holding this manager's lock. True if anything changed;
+	// `refused`: the answer failed the sanity check.
+	bool ApplyFetchedExchangeRates(const ExchangeRateHistory& fetched, uint16_t today, bool* refused = nullptr);
 private:
 	ManagerType<TransactionType> m_ttype_man;
 	ClientManager m_client_man;
@@ -157,12 +163,11 @@ public:
 	TransactionIdentity Identify(const Transaction* tr) const;
 	void ApplyEdit(const TransactionIdentity& identity, WQueryElement& element);
 
-	// Backfills every account's missing rates from MNB. No-op if nothing is missing. Runs
-	// synchronously and can take 10-30+ seconds; cancel_token aborts it from another thread.
-	// Only rates for dates this app's own transactions actually fall on are kept, not MNB's
-	// entire published history. fetcher defaults to the real MNB download - pass a fake
-	// IExchangeRateFetcher (e.g. in a test) to exercise this without any network access.
+	// Fetches from MNB what ExchangeRateDatesToFetch(today) names (missing rates, re-checks due)
+	// and applies it (ApplyFetchedExchangeRates). No-op if nothing is due. Synchronous;
+	// cancel_token aborts it from another thread. today 0: the real today. fetcher defaults to
+	// MNB - pass a fake IExchangeRateFetcher (e.g. in a test) to run without network access.
 	void UpdateExchangeRates(const std::function<void(const std::string&)>& report_phase = nullptr, FetchCancelToken* cancel_token = nullptr,
-		IExchangeRateFetcher& fetcher = MnbExchangeRateFetcher::Instance());
+		IExchangeRateFetcher& fetcher = MnbExchangeRateFetcher::Instance(), uint16_t today = 0);
 	StringTable GetExchangeRateTable(CurrencyType type) const;
 };
