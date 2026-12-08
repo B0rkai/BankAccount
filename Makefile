@@ -15,7 +15,7 @@ CC       := gcc
 # monthly account x type breakdown 79 -> 12 ms).
 # -ffunction-sections/-fdata-sections + --gc-sections at link: what a binary doesn't use is dropped.
 # CPPHTTPLIB_OPENSSL_SUPPORT for every source alike (httplib is header-only, so it must be the
-# same everywhere): MnbExchangeRateClient.cpp downloads MNB's rates over HTTPS with it.
+# same everywhere): the daemon calls Enable Banking over HTTPS with it.
 CXXFLAGS := -std=c++17 -O2 -Wall -DCPPHTTPLIB_OPENSSL_SUPPORT -Iinclude -Ithird_party/ziplib -Ithird_party/sqlite -ffunction-sections -fdata-sections $(shell wx-config --cxxflags)
 # extlibs/zlib's vendored .c sources use old K&R-style function definitions (e.g. adler32.c's
 # `adler32(adler, buf, len)` with the parameter types on separate lines) - valid C, but a syntax

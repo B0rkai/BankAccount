@@ -781,9 +781,8 @@ bool AccountManager::HasMissingExchangeRates() const {
 }
 
 void AccountManager::UpdateExchangeRates(const std::function<void(const std::string&)>& report_phase, FetchCancelToken* cancel_token, IExchangeRateFetcher& fetcher) {
-	// Only dates our own transactions actually fall on are worth caching a rate for - MNB's
-	// archive covers every day since 1949, which is thousands of times more than any real
-	// account needs and bloats the saved database with rates nothing ever looks up. Computed
+	// Only dates our own transactions actually fall on are worth caching a rate for - anything
+	// more bloats the saved database with rates nothing ever looks up. Computed
 	// and pruned against unconditionally (not just when a fetch is about to happen) so that
 	// rates cached before this existed get cleaned out the first time this runs, even if
 	// nothing new turns out to be missing.
@@ -803,13 +802,13 @@ void AccountManager::UpdateExchangeRates(const std::function<void(const std::str
 		m_logger.LogInfo() << "Exchange rates: nothing missing, skipping MNB download";
 		return;
 	}
-	// MNB's whole published archive covers every currency at once, so one download is enough
-	// regardless of which account(s) triggered it. The days before each date come too, so a
-	// weekend or holiday keeps the last rate published before it (Friday's for a Saturday).
+	// One fetch covers every tracked currency, whichever account(s) triggered it. The days
+	// before each date come too, so a weekend or holiday keeps the last rate published before
+	// it (Friday's for a Saturday).
 	const std::set<uint16_t> fetch_dates = ExchangeRateHistory::WithLookback(wanted_dates);
 	if (fetcher.Fetch(m_exchange_rates, report_phase, &fetch_dates, cancel_token)) {
 		m_exchange_rates.KeepRatesFor(wanted_dates);
-		m_logger.LogInfo() << "Exchange rates: MNB archive downloaded and applied";
+		m_logger.LogInfo() << "Exchange rates: MNB rates fetched and applied";
 		Modified();
 		m_journal.AppendExchangeRates();
 	}

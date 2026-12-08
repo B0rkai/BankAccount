@@ -24,7 +24,7 @@ public:
 	// for a Saturday - and discards the rest. Returns how many rates were discarded, for logging.
 	// What GetRate() returns for any of 'dates' is unchanged by this.
 	size_t KeepRatesFor(const std::set<uint16_t>& dates);
-	// 'dates' plus the LOOKBACK_DAYS days before each: what to take from MNB's archive so that
+	// 'dates' plus the LOOKBACK_DAYS days before each: what to ask MNB for so that
 	// KeepRatesFor() finds the right earlier rate for a weekend or holiday (Friday's for a
 	// Saturday, and the last one before a long Christmas break).
 	static constexpr int LOOKBACK_DAYS = 7;

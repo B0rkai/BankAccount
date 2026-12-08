@@ -1,59 +1,32 @@
-#include <algorithm>
-#include <string>
-#include <sstream>
-#include <map>
-#include <vector>
-#include <utility>
-#include <cstring>
-#include <cstdlib>
-#include <cctype>
 #include <chrono>
-// Downloads with cpp-httplib over OpenSSL; the Makefile defines CPPHTTPLIB_OPENSSL_SUPPORT for
-// every source, so httplib is the same everywhere.
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 #include "httplib.h"
 
 #include "MnbExchangeRateClient.h"
 #include "ExchangeRateHistory.h"
 #include "Currency.h"
 #include "Logger.h"
-#include "ZipFile.h"
 
 namespace {
 
+// MNB's exchange-rate web service (SOAP 1.1). Plain HTTP on purpose: over HTTPS MNB's firewall
+// answers every SOAP POST with an empty 404, and the WSDL itself names this http:// address.
 const char* MNB_HOST = "www.mnb.hu";
-const char* MNB_PATH = "/Root/ExchangeRate/arfolyam.xlsx";
+const int MNB_PORT = 80;
+const char* MNB_PATH = "/arfolyamok.asmx";
+const char* MNB_NS = "http://www.mnb.hu/webservices/";
+const char* SOAP_ACTION = "\"http://www.mnb.hu/webservices/MNBArfolyamServiceSoap/GetExchangeRates\"";
 
-// Downloads MNB_HOST/MNB_PATH over HTTPS: the raw bytes, or "" on failure or cancellation (logged).
-std::string HttpGet(const std::function<void(const std::string&)>& report_phase, FetchCancelToken* cancel_token) {
-	if (report_phase) {
-		report_phase("Connecting to MNB...");
-	}
-	const auto t_start = std::chrono::steady_clock::now();
-	httplib::SSLClient client(MNB_HOST);
-	client.set_connection_timeout(10, 0);
-	client.set_read_timeout(20, 0);
-	client.set_follow_location(true);
-	std::string response;
-	auto result = client.Get(MNB_PATH, [&](const char* data, size_t length) {
-		response.append(data, length);
-		return !(cancel_token && cancel_token->IsCancelled());
-	});
-	if (cancel_token && cancel_token->IsCancelled()) {
-		LogWarn() << "MNB fetch: cancelled";
-		return "";
-	}
-	if (!result) {
-		LogError() << "MNB fetch: download failed (" << httplib::to_string(result.error()) << ")";
-		return "";
-	}
-	if (result->status != 200) {
-		LogError() << "MNB fetch: HTTP status " << result->status;
-		return "";
-	}
-	LogInfo() << "MNB fetch: downloaded " << response.size() << " bytes in "
-		<< std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_start).count() << " ms";
-	return response;
-}
+// Currencies this app tracks history for.
+const std::pair<const char*, CurrencyType> TRACKED_CURRENCIES[] = {
+	{"EUR", EUR}, {"USD", USD}, {"GBP", GBP}, {"CHF", CHF}
+};
 
 std::string XmlUnescape(const std::string& in) {
 	std::string out;
@@ -69,264 +42,184 @@ std::string XmlUnescape(const std::string& in) {
 	return out;
 }
 
-// Reads a whole zip entry's decompressed content into a string.
-std::string ReadEntry(ZipArchive::Ptr archive, const char* entry_name) {
-	ZipArchiveEntry::Ptr entry = archive->GetEntry(entry_name);
-	if (!entry) {
-		return "";
-	}
-	std::istream* stream = entry->GetDecompressionStream();
-	if (!stream) {
-		return "";
-	}
-	std::ostringstream ss;
-	ss << stream->rdbuf();
-	return ss.str();
-}
-
-// sharedStrings.xml holds every distinct string used in the sheet, in document order; sheet
-// cells reference them by 0-based index instead of embedding text directly.
-std::vector<std::string> ParseSharedStrings(const std::string& xml) {
-	std::vector<std::string> strings;
-	size_t pos = 0;
-	while ((pos = xml.find("<si", pos)) != std::string::npos) {
-		size_t si_end = xml.find("</si>", pos);
-		if (si_end == std::string::npos) {
-			break;
-		}
-		std::string text;
-		size_t t_pos = pos;
-		while (((t_pos = xml.find("<t", t_pos)) != std::string::npos) && (t_pos < si_end)) {
-			size_t tag_close = xml.find('>', t_pos);
-			if ((tag_close == std::string::npos) || (tag_close > si_end)) {
-				break;
-			}
-			if (xml[tag_close - 1] == '/') { // self-closing <t/>, i.e. empty string
-				t_pos = tag_close + 1;
-				continue;
-			}
-			size_t t_end = xml.find("</t>", tag_close);
-			if ((t_end == std::string::npos) || (t_end > si_end)) {
-				break;
-			}
-			text += xml.substr(tag_close + 1, t_end - tag_close - 1);
-			t_pos = t_end + 4;
-		}
-		strings.push_back(XmlUnescape(text));
-		pos = si_end + 5;
-	}
-	return strings;
-}
-
-struct Cell {
-	std::string col; // column letters, e.g. "A", "BX"
-	bool is_shared_string;
-	std::string value; // raw <v> content: a shared-string index if is_shared_string, else a plain number
-};
-
-std::string ExtractColumnLetters(const std::string& cell_ref) {
-	std::string col;
-	for (char c : cell_ref) {
-		if (isalpha((unsigned char)c)) {
-			col += c;
-		} else {
-			break;
-		}
-	}
-	return col;
-}
-
-// keep_column, when set, lets a cell be skipped entirely (no value extraction/allocation, just
-// advancing past it) once its column letters are known but before its value is parsed - the
-// per-row worksheet scan uses this to ignore the ~76 of ~80 published currency columns this app
-// doesn't track, which matters since this runs once per row for tens of thousands of rows.
-std::vector<Cell> ParseCells(const std::string& xml, size_t start, size_t end, const std::function<bool(const std::string&)>& keep_column = nullptr) {
-	std::vector<Cell> cells;
-	size_t pos = start;
-	while (((pos = xml.find("<c ", pos)) != std::string::npos) && (pos < end)) {
-		size_t tag_end = xml.find('>', pos);
-		if ((tag_end == std::string::npos) || (tag_end > end)) {
-			break;
-		}
-		std::string tag = xml.substr(pos, tag_end - pos);
-		std::string col;
-		size_t r_pos = tag.find("r=\"");
-		if (r_pos != std::string::npos) {
-			size_t r_start = r_pos + 3;
-			size_t r_end = tag.find('"', r_start);
-			col = ExtractColumnLetters(tag.substr(r_start, r_end - r_start));
-		}
-		bool self_closing = (tag[tag.size() - 1] == '/'); // self-closing <c .../>, i.e. blank cell
-		size_t cell_close = std::string::npos;
-		if (!self_closing) {
-			cell_close = xml.find("</c>", tag_end);
-			if ((cell_close == std::string::npos) || (cell_close > end)) {
-				break;
-			}
-		}
-		if (keep_column && !keep_column(col)) {
-			pos = self_closing ? (tag_end + 1) : (cell_close + 4);
-			continue;
-		}
-		Cell cell;
-		cell.col = col;
-		cell.is_shared_string = (tag.find("t=\"s\"") != std::string::npos);
-		if (self_closing) {
-			cells.push_back(cell);
-			pos = tag_end + 1;
-			continue;
-		}
-		size_t v_start = xml.find("<v>", tag_end);
-		if ((v_start != std::string::npos) && (v_start < cell_close)) {
-			size_t v_end = xml.find("</v>", v_start);
-			cell.value = xml.substr(v_start + 3, v_end - v_start - 3);
-		}
-		cells.push_back(cell);
-		pos = cell_close + 4;
-	}
-	return cells;
-}
-
-bool FindRow(const std::string& xml, int row_number, size_t& content_start, size_t& content_end) {
-	std::string needle = "<row r=\"" + std::to_string(row_number) + "\"";
-	size_t pos = xml.find(needle);
+// The value of attribute `name` in the tag text `tag` ("" if absent).
+std::string Attribute(const std::string& tag, const char* name) {
+	const std::string needle = std::string(" ") + name + "=\"";
+	size_t pos = tag.find(needle);
 	if (pos == std::string::npos) {
-		return false;
+		return "";
 	}
-	content_start = xml.find('>', pos) + 1;
-	content_end = xml.find("</row>", content_start);
-	return content_end != std::string::npos;
+	pos += needle.size();
+	const size_t end = tag.find('"', pos);
+	return end == std::string::npos ? "" : tag.substr(pos, end - pos);
 }
 
-// Currencies this app tracks history for; everything else in the archive (HUF itself, and ~70
-// other current/obsolete currencies MNB also publishes) is ignored.
-const std::pair<const char*, CurrencyType> TRACKED_CURRENCIES[] = {
-	{"EUR", EUR}, {"USD", USD}, {"GBP", GBP}, {"CHF", CHF}
-};
+// "2026-12-08" -> its serial date, 0 if it isn't one.
+uint16_t ParseIsoDate(const std::string& iso) {
+	int y = 0, m = 0, d = 0;
+	if (iso.size() != 10 || std::sscanf(iso.c_str(), "%4d-%2d-%2d", &y, &m, &d) != 3 || m < 1 || m > 12 || d < 1 || d > 31) {
+		return 0;
+	}
+	const int serial = DMYToExcelSerialDate(d, m, y);
+	return (serial > 0 && serial < 0xffff) ? (uint16_t)serial : 0;
+}
 
-void ParseWorksheet(ExchangeRateHistory& history, const std::vector<std::string>& shared_strings, const std::string& sheet_xml, const std::set<uint16_t>* wanted_dates) {
-	size_t header_start, header_end;
-	if (!FindRow(sheet_xml, 1, header_start, header_end)) {
-		LogError() << "MNB fetch: could not find the header row in the MNB archive";
-		return;
-	}
-	std::map<std::string, CurrencyType> tracked_columns; // column letters -> currency we track
-	for (const Cell& cell : ParseCells(sheet_xml, header_start, header_end)) {
-		if (!cell.is_shared_string || cell.value.empty()) {
-			continue;
-		}
-		size_t idx = (size_t)atoi(cell.value.c_str());
-		if (idx >= shared_strings.size()) {
-			continue;
-		}
-		for (const auto& tracked : TRACKED_CURRENCIES) {
-			if (shared_strings[idx] == tracked.first) {
-				tracked_columns[cell.col] = tracked.second;
-			}
-		}
-	}
-	if (tracked_columns.empty()) {
-		LogError() << "MNB fetch: none of the tracked currencies (EUR/USD/GBP/CHF) were found in the MNB archive's header row";
-		return;
-	}
+std::string IsoDate(uint16_t serial) {
+	int d = 0, m = 0, y = 0;
+	ExcelSerialDateToDMY(serial, d, m, y);
+	char buf[16];
+	std::snprintf(buf, sizeof buf, "%04d-%02d-%02d", y, m, d);
+	return buf;
+}
 
-	std::map<std::string, int> units; // column letters -> the rate's unit divisor (1, 100, or 1000)
-	size_t unit_start = header_end, unit_end = header_end;
-	if (FindRow(sheet_xml, 2, unit_start, unit_end)) {
-		for (const Cell& cell : ParseCells(sheet_xml, unit_start, unit_end)) {
-			if (!tracked_columns.count(cell.col)) {
-				continue;
-			}
-			int unit = 1;
-			if (cell.is_shared_string) {
-				size_t idx = (size_t)atoi(cell.value.c_str());
-				if (idx < shared_strings.size()) {
-					unit = atoi(shared_strings[idx].c_str());
-				}
-			} else if (!cell.value.empty()) {
-				unit = atoi(cell.value.c_str());
-			}
-			units[cell.col] = (unit > 0) ? unit : 1;
+// "368,57000" (MNB writes a decimal comma, with a varying number of decimals) -> 368.57; 0 if not a number.
+double ParseRate(std::string text) {
+	for (char& c : text) {
+		if (c == ',') {
+			c = '.';
 		}
 	}
+	char* end = nullptr;
+	const double value = std::strtod(text.c_str(), &end);
+	return (end && *end == '\0' && value > 0.) ? value : 0.;
+}
 
-	auto keep_column = [&](const std::string& col) { return (col == "A") || tracked_columns.count(col) != 0; };
-
-	size_t added = 0;
-	size_t pos = unit_end;
-	while ((pos = sheet_xml.find("<row ", pos)) != std::string::npos) {
-		size_t row_start = sheet_xml.find('>', pos) + 1;
-		size_t row_end = sheet_xml.find("</row>", row_start);
-		if (row_end == std::string::npos) {
-			break;
-		}
-		std::vector<Cell> cells = ParseCells(sheet_xml, row_start, row_end, keep_column);
-		uint16_t date = 0;
-		for (const Cell& cell : cells) {
-			if ((cell.col == "A") && !cell.is_shared_string && !cell.value.empty()) {
-				date = (uint16_t)atoi(cell.value.c_str());
-				break;
-			}
-		}
-		if ((date != 0) && (!wanted_dates || wanted_dates->count(date))) {
-			for (const Cell& cell : cells) {
-				auto it = tracked_columns.find(cell.col);
-				if ((it == tracked_columns.end()) || cell.is_shared_string || cell.value.empty()) {
-					continue; // untracked currency column, or "no quote for this date" placeholder
-				}
-				double rate = atof(cell.value.c_str());
-				if (rate > 0.) {
-					int unit = units.count(cell.col) ? units[cell.col] : 1;
-					history.AddRate(it->second, date, rate / unit);
-					++added;
-				}
-			}
-		}
-		pos = row_end + strlen("</row>");
+std::string Envelope(const std::string& start, const std::string& end) {
+	std::string currencies;
+	for (const auto& tracked : TRACKED_CURRENCIES) {
+		currencies += (currencies.empty() ? "" : ",") + std::string(tracked.first);
 	}
-	LogInfo() << "MNB fetch: added/updated " << added << " rate(s) from the MNB archive";
+	return std::string("<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body>")
+		+ "<GetExchangeRates xmlns=\"" + MNB_NS + "\"><startDate>" + start + "</startDate><endDate>" + end
+		+ "</endDate><currencyNames>" + currencies + "</currencyNames></GetExchangeRates></s:Body></s:Envelope>";
+}
+
+// One request per calendar year the wanted dates fall in, from that year's first to its last
+// wanted date - a few hundred rates each, instead of every date in between.
+std::vector<std::pair<uint16_t, uint16_t>> Ranges(const std::set<uint16_t>& dates) {
+	std::map<int, std::pair<uint16_t, uint16_t>> by_year;
+	for (uint16_t date : dates) {
+		int d = 0, m = 0, y = 0;
+		ExcelSerialDateToDMY(date, d, m, y);
+		auto [it, inserted] = by_year.emplace(y, std::make_pair(date, date));
+		if (!inserted) {
+			it->second.second = date; // the set is in order
+		}
+	}
+	std::vector<std::pair<uint16_t, uint16_t>> ranges;
+	for (const auto& [year, range] : by_year) {
+		ranges.push_back(range);
+	}
+	return ranges;
 }
 
 } // namespace
 
-bool DownloadAllRates(ExchangeRateHistory& history, const std::function<void(const std::string&)>& report_phase,
-                      const std::set<uint16_t>* wanted_dates, FetchCancelToken* cancel_token) {
-	auto report = [&](const std::string& phase) { if (report_phase) report_phase(phase); };
+bool ParseMnbExchangeRates(const std::string& soap_response, ExchangeRateHistory& history, const std::set<uint16_t>* wanted_dates, size_t* added) {
+	const std::string open = "<GetExchangeRatesResult>";
+	const size_t start = soap_response.find(open);
+	if (start == std::string::npos) {
+		return soap_response.find("<GetExchangeRatesResult/>") != std::string::npos
+			|| soap_response.find("<GetExchangeRatesResult />") != std::string::npos; // nothing published in the range
+	}
+	const size_t end = soap_response.find("</GetExchangeRatesResult>", start);
+	if (end == std::string::npos) {
+		return false;
+	}
+	// The result is an XML document of its own, escaped inside the SOAP one.
+	const std::string doc = XmlUnescape(soap_response.substr(start + open.size(), end - start - open.size()));
+	if (doc.find("<MNBExchangeRates") == std::string::npos) {
+		return false;
+	}
+	size_t count = 0;
+	size_t pos = 0;
+	while ((pos = doc.find("<Day ", pos)) != std::string::npos) {
+		const size_t tag_end = doc.find('>', pos);
+		if (tag_end == std::string::npos) {
+			break;
+		}
+		const std::string day_tag = doc.substr(pos, tag_end - pos);
+		size_t day_end = std::string::npos;
+		if (day_tag.back() != '/') {
+			day_end = doc.find("</Day>", tag_end);
+		}
+		const uint16_t date = ParseIsoDate(Attribute(day_tag, "date"));
+		if (date && day_end != std::string::npos && (!wanted_dates || wanted_dates->count(date))) {
+			size_t r = tag_end;
+			while ((r = doc.find("<Rate ", r)) != std::string::npos && r < day_end) {
+				const size_t rate_tag_end = doc.find('>', r);
+				const size_t rate_end = doc.find("</Rate>", rate_tag_end);
+				if (rate_tag_end == std::string::npos || rate_end == std::string::npos || rate_end > day_end) {
+					break;
+				}
+				const std::string rate_tag = doc.substr(r, rate_tag_end - r);
+				const std::string curr = Attribute(rate_tag, "curr");
+				const int unit = std::atoi(Attribute(rate_tag, "unit").c_str());
+				const double rate = ParseRate(doc.substr(rate_tag_end + 1, rate_end - rate_tag_end - 1));
+				for (const auto& tracked : TRACKED_CURRENCIES) {
+					if (curr == tracked.first && rate > 0.) {
+						history.AddRate(tracked.second, date, rate / (unit > 0 ? unit : 1));
+						++count;
+					}
+				}
+				r = rate_end;
+			}
+		}
+		pos = day_end == std::string::npos ? tag_end : day_end;
+	}
+	if (added) {
+		*added = count;
+	}
+	return true;
+}
 
-	using Clock = std::chrono::steady_clock;
-	auto ms_since = [](Clock::time_point since) {
-		return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - since).count();
-	};
+bool DownloadRates(ExchangeRateHistory& history, const std::set<uint16_t>& wanted_dates,
+                   const std::function<void(const std::string&)>& report_phase, FetchCancelToken* cancel_token) {
+	if (wanted_dates.empty()) {
+		return true;
+	}
+	if (report_phase) {
+		report_phase("Asking MNB for exchange rates...");
+	}
+	const auto t_start = std::chrono::steady_clock::now();
 	try {
-		std::string xlsx = HttpGet(report_phase, cancel_token);
-		if (xlsx.empty()) {
-			return false; // already logged by HttpGet (failure or cancellation)
+		httplib::Client client(MNB_HOST, MNB_PORT);
+		client.set_connection_timeout(10, 0);
+		client.set_read_timeout(20, 0);
+		const httplib::Headers headers{ { "SOAPAction", SOAP_ACTION } };
+		// Into a copy: a failure part-way leaves `history` as it was.
+		ExchangeRateHistory fetched = history;
+		size_t total = 0;
+		for (const auto& [first, last] : Ranges(wanted_dates)) {
+			if (cancel_token && cancel_token->IsCancelled()) {
+				LogWarn() << "MNB fetch: cancelled";
+				return false;
+			}
+			const std::string start = IsoDate(first), end = IsoDate(last);
+			auto result = client.Post(MNB_PATH, headers, Envelope(start, end), "text/xml; charset=utf-8");
+			if (!result) {
+				LogError() << "MNB fetch: request failed (" << httplib::to_string(result.error()) << ")";
+				return false;
+			}
+			if (result->status != 200) {
+				LogError() << "MNB fetch: HTTP status " << result->status << " for " << start << ".." << end;
+				return false;
+			}
+			size_t added = 0;
+			if (!ParseMnbExchangeRates(result->body, fetched, &wanted_dates, &added)) {
+				LogError() << "MNB fetch: unexpected answer for " << start << ".." << end << ": " << result->body.substr(0, 200);
+				return false;
+			}
+			total += added;
 		}
-		report("Unpacking archive...");
-		auto t_unzip = Clock::now();
-		std::istringstream zip_stream(xlsx);
-		ZipArchive::Ptr archive = ZipArchive::Create(zip_stream);
-		if (!archive) {
-			LogError() << "MNB fetch: downloaded file is not a valid zip/xlsx archive";
-			return false;
-		}
-		std::string shared_strings_xml = ReadEntry(archive, "xl/sharedStrings.xml");
-		std::string sheet_xml = ReadEntry(archive, "xl/worksheets/sheet1.xml");
-		LogInfo() << "MNB fetch: unzip + read entries took " << ms_since(t_unzip) << " ms";
-		if (sheet_xml.empty()) {
-			LogError() << "MNB fetch: could not read the worksheet from the downloaded archive";
-			return false;
-		}
-		report("Parsing exchange rates...");
-		auto t_parse = Clock::now();
-		std::vector<std::string> shared_strings = ParseSharedStrings(shared_strings_xml);
-		ParseWorksheet(history, shared_strings, sheet_xml, wanted_dates);
-		LogInfo() << "MNB fetch: parsing (shared strings + worksheet) took " << ms_since(t_parse) << " ms";
+		history = fetched;
+		LogInfo() << "MNB fetch: " << total << " rate(s) in "
+			<< std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t_start).count() << " ms";
 		return true;
 	} catch (const std::exception& e) {
-		LogError() << "MNB fetch: unexpected error while processing the archive: " << e.what();
+		LogError() << "MNB fetch: unexpected error: " << e.what();
 	} catch (...) {
-		LogError() << "MNB fetch: unexpected error while processing the archive";
+		LogError() << "MNB fetch: unexpected error";
 	}
 	return false;
 }
@@ -338,5 +231,5 @@ MnbExchangeRateFetcher& MnbExchangeRateFetcher::Instance() {
 
 bool MnbExchangeRateFetcher::Fetch(ExchangeRateHistory& history, const std::function<void(const std::string&)>& report_phase,
                                     const std::set<uint16_t>* wanted_dates, FetchCancelToken* cancel_token) {
-	return DownloadAllRates(history, report_phase, wanted_dates, cancel_token);
+	return wanted_dates ? DownloadRates(history, *wanted_dates, report_phase, cancel_token) : false;
 }

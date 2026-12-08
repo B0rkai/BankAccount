@@ -23,7 +23,8 @@
         "Android home-screen icon fills its shape (maskable icons) instead of sitting small on a white tile",
         "Fixed: picking a category or client while editing a transaction (or an import row) closed the edit without saving",
         "Import: undoing an answer that created a new client or category removes it again (unless something else uses it by then)",
-        "Import: a client or category picked from the search sheet waits for Apply (with Cancel or Change) instead of answering - and adding its keyword - at once"
+        "Import: a client or category picked from the search sheet waits for Apply (with Cancel or Change) instead of answering - and adding its keyword - at once",
+        "Exchange rates come from MNB's web service, only for the days transactions need (well under a second), instead of downloading MNB's whole spreadsheet archive"
     ],
     "released": [
         {

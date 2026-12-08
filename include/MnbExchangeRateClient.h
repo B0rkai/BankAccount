@@ -7,8 +7,8 @@
 
 class ExchangeRateHistory;
 
-// Cooperative cancellation for an in-flight DownloadAllRates() call: Cancel() from any thread, and
-// the download stops at its next chunk.
+// Cooperative cancellation for an in-flight DownloadRates() call: Cancel() from any thread, and
+// the download stops before its next request.
 class FetchCancelToken {
 public:
     void Cancel() { m_cancelled = true; }
@@ -17,31 +17,24 @@ private:
     std::atomic<bool> m_cancelled{ false };
 };
 
-// Downloads MNB's official daily exchange-rate archive - a single spreadsheet covering every
-// published currency back to 1949, refreshed daily - via a plain HTTPS GET, and adds every
-// EUR/USD/GBP/CHF rate it contains to 'history'. Returns false (having logged why) on any
-// network or parsing failure - callers keep using whatever rates are already cached instead of
-// failing. MNB's SOAP query API blocks POST requests at the WAF level (confirmed independently
-// of this app), which is why this reads the full published archive instead.
-//
-// If wanted_dates is non-null, only rates for dates in that set are kept - the archive covers
-// every day since 1949 for currencies this app doesn't even always hold, which bloats the saved
-// database with tens of thousands of rates nobody's transactions ever need; pass the set of
-// dates actually referenced by real transactions to keep only what's useful. Pass nullptr to
-// keep the old "store everything" behavior.
-//
-// This call is synchronous and can take anywhere from a few seconds to 20-30+ seconds (the TLS
-// handshake to MNB's server, specifically, has been observed taking that long on its own - see
-// the phase timings this logs at INFO level), and - rarely - can hang far longer if the
-// connection dies without the OS noticing. If report_phase is set, it's called on this thread with
-// a short description of the current phase (connecting/downloading/parsing). If cancel_token is
-// set, cancel_token->Cancel() from another thread aborts the fetch.
-bool DownloadAllRates(ExchangeRateHistory& history, const std::function<void(const std::string&)>& report_phase = nullptr,
-                      const std::set<uint16_t>* wanted_dates = nullptr, FetchCancelToken* cancel_token = nullptr);
+// Asks MNB's exchange-rate web service (GetExchangeRates, SOAP over plain HTTP - MNB's firewall
+// refuses SOAP over HTTPS) for the EUR/USD/GBP/CHF rates of `wanted_dates` - one request per
+// calendar year they fall in - and adds those to 'history'. MNB publishes nothing on weekends and
+// holidays: those dates simply get no rate (GetRate() carries the earlier one forward). Returns
+// false (having logged why) on any network or parsing failure, leaving 'history' as it was -
+// callers keep using the rates already cached. Synchronous; usually well under a second.
+bool DownloadRates(ExchangeRateHistory& history, const std::set<uint16_t>& wanted_dates,
+                   const std::function<void(const std::string&)>& report_phase = nullptr, FetchCancelToken* cancel_token = nullptr);
+
+// Reads a GetExchangeRates SOAP answer: its result is an escaped XML document of
+// <Day date="YYYY-MM-DD"><Rate unit="1" curr="EUR">368,57</Rate>...</Day> (decimal comma, per
+// `unit` of the currency). Adds the tracked currencies' rates on `wanted_dates` (all if null);
+// `added` counts them. False if it isn't such an answer.
+bool ParseMnbExchangeRates(const std::string& soap_response, ExchangeRateHistory& history, const std::set<uint16_t>* wanted_dates = nullptr, size_t* added = nullptr);
 
 // Injectable seam around the network fetch above, so AccountManager::UpdateExchangeRates() can
-// be exercised (e.g. in a test) without ever making a real HTTPS request to MNB - the domain
-// code depends only on this interface, not on the download or the MNB archive format directly.
+// be exercised (e.g. in a test) without ever making a real request to MNB - the domain code
+// depends only on this interface, not on the download or MNB's answer format directly.
 class IExchangeRateFetcher {
 public:
     virtual ~IExchangeRateFetcher() = default;
@@ -49,7 +42,7 @@ public:
                         const std::set<uint16_t>* wanted_dates, FetchCancelToken* cancel_token) = 0;
 };
 
-// Production default: a thin pass-through to DownloadAllRates() above.
+// Production default: DownloadRates() above (wanted_dates is required).
 class MnbExchangeRateFetcher : public IExchangeRateFetcher {
 public:
     static MnbExchangeRateFetcher& Instance();
