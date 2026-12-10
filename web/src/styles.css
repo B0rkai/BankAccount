@@ -97,7 +97,7 @@ input[type='checkbox'] { width: 18px; height: 18px; min-height: 0; accent-color:
 }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; color: var(--text); }
 .brand:hover { color: var(--text); }
-.brand-mark { display: inline-flex; width: 32px; height: 32px; align-items: center; justify-content: center; border-radius: 9px; background: var(--accent); color: #fff; }
+.brand-mark { display: block; width: 32px; height: 32px; flex: none; }
 .nav { display: flex; gap: 4px; flex-grow: 1; }
 .nav a { padding: 9px 14px; border-radius: 8px; color: var(--text-2); font-weight: 500; font-size: 14px; }
 .nav a:hover { background: var(--surface-2); color: var(--text); }

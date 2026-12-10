@@ -1,6 +1,5 @@
 // Stroke icons (24px grid), coloured by currentColor.
 const paths = {
-  logo: 'M3 10l9-6 9 6M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18',
   overview: 'M3 12l9-8 9 8M5 10v10h14V10',
   explore: 'M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14M21 21l-5-5',
   transactions: 'M4 6h16M4 12h16M4 18h10',

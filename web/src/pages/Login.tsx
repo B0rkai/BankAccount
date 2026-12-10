@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { api } from '../api'
-import { Icon } from '../components/Icons'
 
 export function Login({ onSignedIn }: { onSignedIn: () => void }) {
   const [password, setPassword] = useState('')
@@ -25,7 +24,7 @@ export function Login({ onSignedIn }: { onSignedIn: () => void }) {
     <div className="login-page">
       <form className="card login-card" onSubmit={submit}>
         <div className="brand">
-          <span className="brand-mark"><Icon name="logo" size={22} /></span>
+          <img className="brand-mark" src="/icon.svg" alt="" />
           Persely
         </div>
         <div>

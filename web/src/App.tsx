@@ -69,7 +69,7 @@ export function App() {
       <header className="topbar">
         <div className="topbar-inner">
           <a className="brand" href="/" onClick={linkHandler('/')}>
-            <span className="brand-mark"><Icon name="logo" size={20} /></span>
+            <img className="brand-mark" src="/icon.svg" alt="" />
             Persely
           </a>
           <nav aria-label="Main" className="nav">
